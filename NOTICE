@@ -1,0 +1,21 @@
+PipeEngine v2
+
+Original contributions to PipeEngine are licensed under the Apache License,
+Version 2.0. See LICENSE. The following upstream notices apply to the
+respective third-party portions. See THIRD_PARTY.md for the file mapping.
+
+Strata
+Copyright (c) 2026 Niko1221 and the Strata contributors
+MIT license text: notices/Strata.txt
+
+PolyStrata
+Copyright (c) 2026 Niko1221 and the Strata contributors
+Copyright (c) 2026 VecSzn and the PolyStrata contributors
+MIT license text: notices/PolyStrata.txt
+
+ggml
+Copyright (c) 2023-2026 The ggml authors
+MIT license text: notices/ggml.txt
+
+We thank the developers and contributors of these projects, llama.cpp,
+and the model and framework authors whose work made this project possible.

@@ -21,3 +21,17 @@ __pycache__/
 .vs/
 .vscode/
 .idea/
+*.ple4
+*.pt
+*.pth
+*.onnx
+*.pfx
+*.p12
+*.token
+*.dmp
+*.zip
+/artifacts/
+/dist/
+/weights/
+/tokenizer/
+/.cache/

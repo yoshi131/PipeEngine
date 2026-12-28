@@ -2,6 +2,19 @@
 
 Windows と RTX 5060 Ti 16 GB 向けの推論エンジンです。CUDA コアと Python の OpenAI 互換 API を収録しています。開発中のソース版で、モデルや実行バイナリは含みません。
 
+## RTX 5060 Ti 16GB 向けの設計
+
+対象は Blackwell 世代の RTX 5060 Ti 16GB **1枚** です。別の GPU や 8GB 版での動作は未確認です。
+
+| 箇所 | 実装 |
+| --- | --- |
+| CUDA ビルド | Qwen4 と MUSE の長文入力は SM 120a、MUSE のその他の CUDA 処理は SM 120 を指定します。 |
+| Qwen4 のメモリ配置 | 量子化した重みを使い、トークン埋め込みと任意の PLE テーブルをホストのページ固定メモリに置いて VRAM 使用量を抑えます。 |
+| MUSE の長文入力 | Blackwell の NVFP4 と cuBLASLt を利用し、行列を分割して作業領域を再利用します。 |
+| モデル選択 | 起動時に指定したモデルの実装だけを読み込みます。2モデル分の重みを同時に常駐させる構成ではありません。 |
+
+16GB は対象 GPU の搭載容量です。必要な空き VRAM とシステムメモリは重み、入力長、並列数、ほかのアプリの使用状況により変わります。
+
 ## モデルの選択
 
 | コマンド | 専用ライブラリ | 重み |
@@ -10,6 +23,12 @@ Windows と RTX 5060 Ti 16 GB 向けの推論エンジンです。CUDA コアと
 | python pipeengine.py muse --help | pipe2_muse.dll | MUSE GGUF と DFlash GGUF |
 
 起動時に一方だけを選択します。実行中の自動切替や同時ロードは行いません。専用スクリプトからも直接起動できます。重みと外部コードには信頼できるものを使用してください。
+
+## ライセンスと謝辞
+
+PipeEngine の独自部分は [Apache License 2.0](LICENSE) で提供します。第三者のコードには各提供元の条件が適用されます。[NOTICE](NOTICE) と [出典・ライセンス一覧](THIRD_PARTY.md) に詳細を記載しています。
+
+Strata、PolyStrata、ggml、llama.cpp、モデルと開発ツールの作者・貢献者の皆様に感謝します。
 
 ## CPU だけで試す
 
@@ -21,6 +40,7 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 python tools/server_test/test_public.py
 python tools/server_test/test_muse.py
+python tools/server_test/test_release.py
 ```
 
 ## CUDA コアをビルドする
@@ -37,6 +57,14 @@ cmake --build build --parallel 2
 ## Qwen4 のローカル API
 
 対応する .pipe2 重みと同じモデルの tiktoken.model、tokenizer_config.json が必要です。形式は src/pipe2_format.h、変換処理は tools/pack_pipe2.py を参照してください。変換には別途 torch と gguf が必要です。任意の GGUF への対応は保証していません。
+
+変換する場合は、空の出力先を用意してください。分割された GGUF は全ファイルを順番に --gguf の後へ指定します。PLE テーブルがある場合は変換に --ple-out models/model.ple4、起動に --ple models/model.ple4 を追加してください。
+
+```powershell
+python tools/pack_pipe2.py --gguf models/input.gguf --out models/model.pipe2 --export-tokenizer models/tokenizer
+```
+
+既に変換済みの場合は次のコマンドだけで起動します。
 
 ```powershell
 python pipeengine.py qwen4 --model models/model.pipe2 --tokenizer-dir models/tokenizer --host 127.0.0.1 --port 9000
@@ -69,10 +97,10 @@ python pipeengine.py muse --dll build-muse/bin/pipe2_muse.dll --manifest src/mus
 
 API 呼び出しには Bearer 認証を使用します。モデルの形状検査が必要なため Python の最適化オプションは使えません。画像や任意の GGUF は対象外です。実機での応答品質や速度はこのソース版では未検証です。
 
-## 配布条件
+## 安全に試すために
 
-MUSE には Strata 由来の CUDA コードとその改変部分があります。ビルド時にも同プロジェクトの量子化処理と ggml 由来のテーブルを参照します。PolyStrata の接尾辞オートマトンも参考にしています。各プロジェクトの開発者の皆様に感謝します。[利用箇所と著作権表示](THIRD_PARTY.md) を参照してください。
-
-
-
-この版にはプロジェクト全体の利用許諾を付与するライセンスを設定していません。外部依存物とモデルの利用条件は各提供元で確認してください。
+- ソース版の対象は Windows x64 です。Python 3.12、Visual Studio 2022、CUDA Toolkit 13.5、CMake 4.4、Ninja でビルドを確認しています。
+- モデル、重み、チャットテンプレート、DLL、外部の Python コードは配布物に含みません。利用条件を確認し、信頼できる配布元から用意してください。
+- Qwen4 の公式テンプレートを有効にすると、トークナイザーのディレクトリにある encoding_qwen4.py を実行します。MUSE は指定した terminal ディレクトリからコードを読み込みます。
+- API は専用のローカル環境で使ってください。ポートをインターネットへ転送しないでください。認証情報や実際の会話ログを不具合報告に含めないでください。
+- 動作報告には、モデル名、GPU、CUDA と Python のバージョン、再現手順、機密情報を除いた最小の入力例が役立ちます。
