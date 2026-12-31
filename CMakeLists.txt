@@ -50,7 +50,13 @@ set_target_properties(pipe2_bench PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-set(STRATA_ROOT "" CACHE PATH "Strata 0.2.42 source directory for the optional MUSE backend")
-if(STRATA_ROOT)
+# Pure CUDA target, also buildable without the model-specific projection code.
+add_library(pipe2_attention OBJECT EXCLUDE_FROM_ALL src/muse/attention47.cu)
+set_target_properties(pipe2_attention PROPERTIES CUDA_ARCHITECTURES 120
+    MSVC_RUNTIME_LIBRARY MultiThreaded CUDA_RUNTIME_LIBRARY Static)
+target_compile_options(pipe2_attention PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:-O2>")
+
+option(PIPE2_BUILD_MUSE "Build the MUSE backend" OFF)
+if(PIPE2_BUILD_MUSE)
     add_subdirectory(src/muse)
 endif()

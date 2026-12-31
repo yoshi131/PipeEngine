@@ -151,11 +151,14 @@ def create_app(make, codec, key, *, tick=lambda: None, observe=None, peer=None):
             "data": [{"id": MODEL, "object": "model", "owned_by": "pipeengine"}],
         }
 
-    def infer(turns, cap):
+    def infer(turns, cap, scope):
         x = codec.encode(turns)
         if len(x) + cap > 65536:
             raise ValueError("context")
-        data = native.generate(x, cap, make, tick, time.perf_counter_ns)
+        if hasattr(type(make), "infer"):
+            data = make.infer(x, cap, tick, scope)
+        else:
+            data = native.generate(x, cap, make, tick, time.perf_counter_ns)
         text = codec.decode(data["ids"])
         if observe:
             observe(x, data)
@@ -198,7 +201,7 @@ def create_app(make, codec, key, *, tick=lambda: None, observe=None, peer=None):
             return error(429, "MUSE is busy")
         # Admission and submission have no intervening await on this event loop.
         try:
-            pending = asyncio.get_running_loop().run_in_executor(pool, infer, turns, cap)
+            pending = asyncio.get_running_loop().run_in_executor(pool, infer, turns, cap, req.headers.get("X-PipeEngine-Session") or None)
             pending.add_done_callback(completed)
             text, finish, usage, timings = await asyncio.shield(pending)
         except ValueError:
@@ -257,14 +260,14 @@ def create_app(make, codec, key, *, tick=lambda: None, observe=None, peer=None):
 
 def main():
     p = argparse.ArgumentParser()
-    for name in ("dll", "manifest", "models", "terminal"):
+    for name in ("dll", "manifest", "models"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--port", type=int, required=True)
     args = p.parse_args()
     if not 1024 <= args.port <= 65535 or args.port in (1234, 1235, 8080):
         p.error("Use a dedicated loopback port")
     key = os.environ["PIPE2_MUSE_KEY"]
-    make, codec = native.load(args.dll, args.manifest, args.models, args.terminal)
+    make, codec = native.load(args.dll, args.manifest, args.models)
     try:
         uvicorn.run(
             create_app(make, codec, key),

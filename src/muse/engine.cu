@@ -257,9 +257,11 @@ struct State36;
 State36* create36();
 void destroy36(State36*);
 bool project36(State36*,int,int,const void*,size_t,const float*,float*,int,int,int,cudaStream_t,bool,const float*);
-bool attention36(State36*,const float*,const KV*,float*,const float*,int,int,int,cudaStream_t,bool);
+#include "attention47.h"
 constexpr int Max36=2048;
 static_assert(Max36+2048<=W && W%Max36==0);
+#include "merge80.cuh"
+static_assert(B==16 && C==65536 && W==4096 && 2*Max36*F >= B*2*(C/64)*2080);
 struct Engine {
  int batch36=0,arm37=0; bool fused41=false; int route45=0; bool draft40=false,target40=false; bool shared38=false;
  std::unique_ptr<State36,void(*)(State36*)> pre36{nullptr,destroy36};
@@ -310,8 +312,8 @@ struct Engine {
  int path21=0,rankCalls21=0,graphs21=0,replays21=0;
  int* parts21=nullptr;
  cudaStream_t stream21=nullptr;
- cudaGraphExec_t exec21[4]={};
- int hits21[4]={},extra21[4]={};
+ cudaGraphExec_t exec21[10]={};
+ int hits21[10]={},extra21[10]={};
 
  int mode25=0,wide25=0,accepted25=0;int gain19=-1; int mode18=0,blocks18=0,draft18=0,extra18=0,wide18=0; int arm=0,lastfork=0,lastused=0;
  Tree17 *tree=nullptr,*active17=nullptr;
@@ -594,7 +596,7 @@ struct Engine {
   // The host gather and embedding copy run on the default stream before replay.
   if(path21==2 && active17 && started && with_head && (n==8||n==16)
      && !diagnostic&&!trace&&!sink&&!timing&&!meter.active&&!uniform_kv&&specialized){
-   int idx=(n==16)+2*int(chunked40());
+   int idx=(n==16)+2*bucket80();
    if(!exec21[idx]){
     cudaStream_t capture=nullptr;cudaGraph_t graph=nullptr;
     check(cudaStreamCreateWithFlags(&capture,cudaStreamNonBlocking));
@@ -618,7 +620,11 @@ struct Engine {
   }else body21(n,with_head);
   target14=false;
  }
- bool chunked40()const{return target40 && active17 && m->pos>=2048 && m->pos<=8192-B;}
+ int bucket80()const{
+  if(!target40||!active17||m->pos<2048)return 0;
+  int end=m->pos+B;
+  return end<=8192?1:end<=16384?2:end<=32768?3:4;
+ }
  void body21(int n,bool with_head){
   norm<<<n,256,0,stream21>>>(m->x,m->x,nullptr,H,false);
   meter.end(0);
@@ -641,15 +647,17 @@ struct Engine {
    if(probes)for(int j=0;j<n;j++)if(watch_pos(m->pos+j))probe_row(probes[j],w,l,j,n,2);
    mul(w[6],m->a,m->g,H,A,n,true);meter.end(3,l);
    if(n>P18){
-    if(active17||!attention36(pre36.get(),m->q,m->kv[l],m->y,m->g,m->pos,n,cap,stream21,fused41))
+    if(active17||!attention47(m->q,m->kv[l],m->y,fused41?nullptr:m->g,m->pos,n,cap,stream21,PIPE2_ATTENTION_ROWS))
      throw std::runtime_error("prefill attention");
    }else if(variant){
     for(int row=0;row<n;row+=B)
     if(mode30!=0){
-     if(chunked40()){
-      int parts=cap==W?33:128;
+     if(bucket80()){
+      int parts=cap==W?33:(128<<(bucket80()-1));
+      if(n>B || m->pos>C-B)throw std::runtime_error("long attention bounds");
       chunk40<<<dim3(parts,n,2),32,0,stream21>>>(m->work,m->q,m->kv[l],cap,active17);
-      merge40<<<dim3(32,n),128,0,stream21>>>(m->y,m->g,m->work,parts,cap,active17);
+      if(parts>128)merge80<<<dim3(32,n),256,0,stream21>>>(m->y,m->g,m->work,parts,active17,bad);
+      else merge40<<<dim3(32,n),128,0,stream21>>>(m->y,m->g,m->work,parts,cap,active17);
      }else if(mode30==2 && m->pos+row>1024-B){
      attention35<<<dim3(32,std::min(B,n-row)),256,0,stream21>>>(m->y+row*A,m->q+row*A,m->g+row*A,m->kv[l],m->pos+row,cap,m->work,active17);
      }else{

@@ -292,49 +292,6 @@ def pack_ple_q4_0(tensor, ple_path: str):
     print(f"[PLE] done in {time.time()-t0:.1f}s ({os.path.getsize(ple_path)/(1024**3):.2f} GiB)", flush=True)
 
 
-def _gpt2_unicode_to_bytes():
-    bs = list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1)) + list(range(ord("®"), ord("ÿ") + 1))
-    cs = bs[:]
-    n = 0
-    for b in range(256):
-        if b not in bs:
-            bs.append(b)
-            cs.append(256 + n)
-            n += 1
-    return {chr(c): b for b, c in zip(bs, cs)}
-
-
-def export_tokenizer_from_gguf(reader, out_dir: str):
-    """GGUF メタデータ (tokenizer.ggml.tokens / token_type) から tiktoken.model と tokenizer_config.json を自動生成"""
-    import base64, json
-    os.makedirs(out_dir, exist_ok=True)
-    tok_field = reader.fields.get("tokenizer.ggml.tokens")
-    if tok_field is None:
-        print("[TOK] tokenizer.ggml.tokens not found in GGUF", flush=True)
-        return
-    tokens = tok_field.contents()
-    ttype_field = reader.fields.get("tokenizer.ggml.token_type")
-    ttypes = ttype_field.contents() if ttype_field is not None else [1] * len(tokens)
-    u2b = _gpt2_unicode_to_bytes()
-
-    vocab_path = os.path.join(out_dir, "tiktoken.model")
-    added = {}
-    n_base = 0
-    with open(vocab_path, "w", encoding="utf-8", newline="\n") as f:
-        for tid, (tok, tt) in enumerate(zip(tokens, ttypes)):
-            s = tok.decode("utf-8", errors="replace") if isinstance(tok, (bytes, bytearray)) else str(tok)
-            if int(tt) == 3:  # CONTROL / special token
-                added[str(tid)] = {"content": s, "special": True}
-            else:
-                raw = bytes(u2b[ch] for ch in s) if all(ch in u2b for ch in s) else s.encode("utf-8")
-                f.write(f"{base64.b64encode(raw).decode('ascii')} {tid}\n")
-                n_base += 1
-    cfg_path = os.path.join(out_dir, "tokenizer_config.json")
-    with open(cfg_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"added_tokens_decoder": added}, f, ensure_ascii=False, indent=2)
-    print(f"[TOK] exported {n_base:,} base tokens + {len(added)} special tokens -> {out_dir}", flush=True)
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gguf", required=True, nargs="+", help="GGUF (分割ファイルは全部並べる。メタデータは 1 つ目から読む)")
@@ -363,6 +320,10 @@ def main():
     r = readers[0]
     all_tensors = [t for rd in readers for t in rd.tensors]
     if args.export_tokenizer:
+        if __package__:
+            from .qwen4_tokenizer import export_tokenizer_from_gguf
+        else:
+            from qwen4_tokenizer import export_tokenizer_from_gguf
         export_tokenizer_from_gguf(r, args.export_tokenizer)
         if not args.out:
             return

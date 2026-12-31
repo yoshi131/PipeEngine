@@ -20,6 +20,16 @@ class ReleaseChecks(unittest.TestCase):
                 if line.startswith("Copyright"):
                     self.assertIn(line, notice)
 
+    def test_bundled_sources(self):
+        base = ROOT / "src/muse/vendor"
+        entries = (base / "SHA256SUMS").read_text("utf8").splitlines()
+        self.assertEqual(len(entries), 8)
+        for entry in entries:
+            digest, name = entry.split()
+            self.assertEqual(hashlib.sha256((base / name).read_bytes()).hexdigest(), digest.lower(), name)
+        for name in ("src/muse/merge80.cuh", "server/muse_codec.py", "server/qwen4_text.py"):
+            self.assertTrue((ROOT / name).is_file(), name)
+
     def test_source_package(self):
         for relative in ("src/muse/target.csv", "server/pipe2_server.py",
                          "server/pipe2_muse.py", "src/muse/CMakeLists.txt", "THIRD_PARTY.md"):

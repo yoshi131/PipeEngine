@@ -170,14 +170,17 @@ class Qwen4Tokenizer:
         r"|\s+"
     )
 
-    def __init__(self, tok_dir: Optional[str]):
+    def __init__(self, tok_dir: Optional[str], *, template: Optional[str] = None):
         import tiktoken
         from tiktoken.load import load_tiktoken_bpe
 
         self.eos_ids = {248044, 248046}  # <|endoftext|>, <|im_end|>
+        self.template = (template or os.environ.get("PIPE2_CHAT_TEMPLATE", "legacy")).strip().lower()
         self.enc = None
         self.special_ids = set()
         if not tok_dir or not os.path.isdir(tok_dir):
+            if self.template == "official_text":
+                raise ValueError("official_text requires --tokenizer-dir")
             return
         vocab_file = os.path.join(tok_dir, "tiktoken.model")
         cfg_file = os.path.join(tok_dir, "tokenizer_config.json")
@@ -202,8 +205,10 @@ class Qwen4Tokenizer:
             special_tokens=special_tokens,
         )
         # 公式のチャット書式 (tokenizer フォルダの encoding_qwen4.py)。PIPE2_CHAT_TEMPLATE=official で使う。既定は従来の書式 (legacy)
-        self.template = os.environ.get("PIPE2_CHAT_TEMPLATE", "legacy").strip().lower()
         self._official = None
+        if self.template == "official_text":
+            from qwen4_text import check_tokens
+            check_tokens(self)
         if self.template in ("official", "official_tools_offthink"):
             import importlib.util, sys as _sys
             spec = importlib.util.spec_from_file_location("pipe2_encoding_qwen4", os.path.join(tok_dir, "encoding_qwen4.py"))
@@ -260,6 +265,11 @@ class Qwen4Tokenizer:
         tools: Optional[List[Dict[str, Any]]] = None,
         reasoning_effort: Optional[str] = None,
     ) -> List[int]:
+        if self.template == "official_text":
+            from qwen4_text import encode
+            if tools:
+                raise ValueError("official_text does not support tools")
+            return encode(self, messages, enable_thinking, reasoning_effort)
         # Experimental: use Qwen4 formatting only for visible tools with thinking disabled.
         if self._official is not None and (
             self.template == "official" or (tools and not enable_thinking)
@@ -792,6 +802,12 @@ def create_app(engine: Pipe2Wrapper, tokenizer: Qwen4Tokenizer, model_alias: str
                 q["speculative"] = default_spec
         except BadRequest as e:
             return error(400, str(e), e.code)
+        if getattr(tokenizer, "template", None) == "official_text":
+            from qwen4_text import validate_options
+            try:
+                validate_options(body)
+            except ValueError as exc:
+                return error(400, str(exc), "unsupported_parameter")
         enable_thinking, effort = resolve_thinking(body)
         # tool_choice: none は道具の説明自体を渡さない。関数名の指定はその関数だけを渡す (生成の強制はできない)
         shown = q["tools"]
@@ -886,6 +902,8 @@ def build(argv):
     ap.add_argument("--draft-len", type=int, default=2)
     ap.add_argument("--flash-vocab", type=int, default=0, help="0=auto (49152/32768), -1=disable")
     ap.add_argument("--tokenizer-dir", default="")
+    ap.add_argument("--chat-template", choices=("legacy", "official_text", "official", "official_tools_offthink"),
+                    help="Qwen4 chat format. Overrides PIPE2_CHAT_TEMPLATE (default legacy)")
     ap.add_argument("--dll", default=os.path.join(DLL_DIR, "pipe2_core.dll"))
     ap.add_argument("--max-ctx", type=int, default=32768)
     ap.add_argument("--parallel", type=int, default=1)
@@ -914,11 +932,16 @@ def build(argv):
             pipe2_spec.enable_env(os.environ, mtp=bool(args.mtp))
         except ValueError as e:
             sys.exit(str(e))
+    template = args.chat_template or os.environ.get("PIPE2_CHAT_TEMPLATE", "legacy").strip().lower()
+    tok = None
+    if template == "official_text":
+        tok = Qwen4Tokenizer(args.tokenizer_dir, template=template)
     eng = Pipe2Wrapper(args.dll)
     load_ctx = 64 if args.parallel > 1 else args.max_ctx
     if not eng.load(args.model, args.ple, load_ctx):
         sys.exit(1)
-    tok = Qwen4Tokenizer(args.tokenizer_dir)
+    if tok is None:
+        tok = Qwen4Tokenizer(args.tokenizer_dir, template=template)
     batcher = None
     if args.parallel > 1:
         if not eng.init_parallel(args.parallel, args.slot_ctx):

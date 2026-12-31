@@ -1,7 +1,7 @@
 """Single-device MUSE 5c46 backend. No device access at import time."""
 
 from pathlib import Path
-import csv, os, sys, time, re, hashlib
+import csv, os, time, re, hashlib
 import numpy as np
 
 MODEL_FILE = "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf"
@@ -399,14 +399,9 @@ def wide_config():
 
 
 class Codec:
-    def __init__(self, p, root):
-
-        sys.path[:0] = [str(root), str(root / "tools")]
-        from strata_tokenizer import Tokenizer
-        from serve.frontend import ChatTemplate
-
-        self.tok = Tokenizer.from_gguf(p / MODEL_FILE)
-        self.tpl = ChatTemplate(p / "tokenizer/chat_template.jinja")
+    def __init__(self, p):
+        from muse_codec import Pack
+        self.tok = self.tpl = Pack(p / "tokenizer")
 
     def encode(self, messages):
         if not messages or messages[-1]["role"] != "user":
@@ -444,18 +439,28 @@ def answer(raw):
     return "\n".join(out).strip()
 
 
-def load(dll, manifest, models, terminal):
+def load(dll, manifest, models):
     if not __debug__:
         raise RuntimeError("Model shape checks require non-optimized Python")
     if not GPU or not re.fullmatch(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", GPU) or os.environ.get("CUDA_VISIBLE_DEVICES") != GPU:
         raise RuntimeError("Expected the dedicated 5060 Ti UUID")
-    import gguf
+    from muse_gguf import muse_reader
 
-    bundle = prepare(gguf, models, checked(manifest, MANIFEST_HASH))
+    codec = Codec(models)
+    bundle = prepare(muse_reader(), models, checked(manifest, MANIFEST_HASH))
     with os.add_dll_directory(str(Path(os.environ["CUDA_PATH"]) / "bin" / "x64")):
         lib = c.CDLL(str(checked(dll.resolve(), DLL_HASH)))
+    if dll.name.lower() == "pipe2_muse164.dll":
+        from muse_fast import Resident
+        make = Resident(lib, bundle)
+        try:
+            make.select(8)
+            make.infer(codec.encode([{"role":"user","content":"Hello"}]),1,lambda:None,None)
+        except BaseException:
+            make.close()
+            raise
+        return make, codec
     make = factory(lib, bundle, Decision)
-    codec = Codec(models, terminal)
     initialize(make, codec)
     return make, codec
 
