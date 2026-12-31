@@ -8,6 +8,8 @@ Windows と RTX 5060 Ti 16 GB 向けの推論エンジンです。CUDA コアと
 
 PipeEngine の MUSE 実装には、Strata の皆さんが公開した CUDA カーネルや量子化処理と、ggml 由来のコードブックを利用しています。接尾辞の探索には PolyStrata の設計を、Qwen4 の Attention 実装には Strata と llama.cpp の実装を参考にしました。
 
+CUDA の最適化を検討する際に、清水亮さん（shi3z）の『はじめて読む CUDA のアセンブリ』を参考にしました。CUDA のソースコードと GPU が実行する命令（SASS）の対応を理解するうえで、具体例を交えた解説が大きな助けになりました。清水さんに心より感謝します。
+
 コードと知見を公開し、改良を重ねてきた各プロジェクトの開発者・貢献者の皆さん、そしてモデルの作者の皆さんに、心より感謝します。
 
 利用箇所と改変内容は [THIRD_PARTY.md](THIRD_PARTY.md)、著作権表示は [NOTICE](NOTICE) に記載しています。
