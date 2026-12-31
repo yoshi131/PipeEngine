@@ -1,12 +1,12 @@
 # PipeEngine v2 · 5c164 開発プレビュー
 
-Windows と RTX 5060 Ti 16 GB 向けの推論エンジンです。CUDA コアと Python の OpenAI 互換 API を収録しています。開発中のソース版で、モデルや実行バイナリは含みません。
+**PipeEngine v2** は Windows と RTX 5060 Ti 16 GB 向けの推論エンジンです。対応モデルは **MUSE-Glimmer 1.5 30B** と **Qwen4** です。5c164 は PipeEngine の開発プレビュー版で、CUDA コアと Python の OpenAI 互換 API を収録しています。モデルの重みや実行バイナリは含みません。
 
 [Windows 版の専用環境・語彙抽出・実モデルの CPU 検査](SETUP68.md)
 
 ## 謝辞
 
-PipeEngine の MUSE 実装には、Strata の皆さんが公開した CUDA カーネルや量子化処理と、ggml 由来のコードブックを利用しています。接尾辞の探索には PolyStrata の設計を、Qwen4 の Attention 実装には Strata と llama.cpp の実装を参考にしました。
+PipeEngine が MUSE モデルの推論に使うコードには、Strata の皆さんが公開した CUDA カーネルや量子化処理と、ggml 由来のコードブックを利用しています。接尾辞の探索には PolyStrata の設計を、Qwen4 の Attention 実装には Strata と llama.cpp の実装を参考にしました。
 
 CUDA の最適化を検討する際に、清水亮さん（shi3z）の[『はじめて読む CUDA のアセンブリ』](https://x.com/shi3z/status/2138090015024717875)を参考にしました。CUDA のソースコードと GPU が実行する命令（SASS）の対応を理解するうえで、具体例を交えた解説が大きな助けになりました。清水さんに心より感謝します。
 
@@ -14,11 +14,11 @@ CUDA の最適化を検討する際に、清水亮さん（shi3z）の[『はじ
 
 利用箇所と改変内容は [THIRD_PARTY.md](THIRD_PARTY.md)、著作権表示は [NOTICE](NOTICE) に記載しています。
 
-## 標準 MUSE の API と測定結果
+## PipeEngine 5c164 の性能測定（MUSE-Glimmer 1.5 30B）
 
-**応答の表示タイミング**　`stream=true` では生成が完了してから本文をまとめて SSE で送信します。生成途中のトークンは逐次表示されません。
+推論エンジンに **PipeEngine 5c164**、使用モデルに **MUSE-Glimmer 1.5 30B**（標準版）を選び、RTX 5060 Ti 16 GB 1枚で測定しました。
 
-標準 MUSE の開発プレビューを RTX 5060 Ti 16 GB 1枚で測定しました（5c168）。無作為に作った表から管理番号を検索する問題を入力長ごとに30問、日本語・コードの実用課題を30問出題しました。表の4K・8K・16K・実用の各列は30問中の正答数です。
+無作為に作った表から管理番号を検索する問題を入力長ごとに30問、日本語・コードの実用課題を30問出題しました。表の4K・8K・16K・実用の各列は30問中の正答数です。
 
 | 構成 | 4K | 8K | 16K | 実用 | 合計 | 読込 tok/s | 生成 tok/s | 累積秒 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -28,18 +28,20 @@ PipeEngine は表検索で85/90問、実用課題で30/30問に正答しまし�
 
 温度0、最大640トークン、ウォームアップ後に1周を測定しました。KV再利用率は66.15%です。読込速度は再利用分を、生成速度は各回答の先頭1トークンを除いて計算しました。累積時間は入力の符号化から FastAPI TestClient での応答処理完了まで（通常60件、SSE 60件）です。起動時間、採点、ネットワーク遅延は含みません。
 
-## 5c164 の選択方法
+## PipeEngine 5c164 で MUSE-Glimmer 1.5 30B を使う
 
-1. [Windows 版の準備手順](SETUP68.md) で専用の Python 環境を作り、標準 MUSE のモデルとトークナイザーを用意します。ビルドだけならモデルは不要です。
+1. [Windows 版の準備手順](SETUP68.md) で専用の Python 環境を作り、MUSE-Glimmer 1.5 30B の標準版の重みとトークナイザーを用意します。ビルドだけならモデルは不要です。
 2. Visual Studio 2022 の C++ Build Tools、CUDA Toolkit 13 系、CMake 4 系、Ninja を用意し、x64 Native Tools Command Prompt でこの README があるディレクトリへ移動します。
 3. 以下のビルド後、PowerShell で専用環境を有効にし、下記の GPU と認証の設定を済ませてから起動します。例の 9000 は空いている専用ポートに変更できます。1234、1235、8080 は誤接続防止のため使用できません。
 
-標準 MUSE 用の高速版を追加しました。従来の 5c82 と Qwen4 の起動方法は変わりません。下記の MUSE と同じ準備を行い、ビルド対象を次のように指定します。
+MUSE-Glimmer 1.5 30B を高速に実行するためのライブラリ `pipe2_muse164.dll` をビルドします。
 
 ```bat
 cmake -S . -B build-muse -G Ninja -DCMAKE_BUILD_TYPE=Release -DPIPE2_BUILD_MUSE=ON
 cmake --build build-muse --target pipe2_muse164
 ```
+
+### PipeEngine の API を起動する
 
 PowerShell で下記の DLL の SHA-256 を確認し、その値を PIPE2_MUSE_DLL_SHA256 に設定してください。GPU UUID と認証鍵も下記の手順で設定します。ファイル名で処理を切り替えるため DLL は改名しないでください。
 
@@ -49,7 +51,7 @@ python pipeengine.py muse --dll build-muse/bin/pipe2_muse164.dll --manifest src/
 ```
 
 起動後、同じ認証鍵を設定した別の PowerShell から動作を確認できます。鍵を履歴やログに残さないでください。
-
+API のモデル ID は `muse-glimmer-1.5-pipe2` です。
 ```powershell
 $headers = @{Authorization = "Bearer $env:PIPE2_MUSE_KEY"}
 $base = "http://127.0.0.1:9000"
@@ -60,20 +62,22 @@ $body = @{model="muse-glimmer-1.5-pipe2"; messages=@(@{role="user";content="Hell
 
 単一利用者向けです。KV を再利用する場合、認証済みクライアントは会話ごとにランダムで固有の X-PipeEngine-Session ヘッダーを発行し、続きの要求に同じ値を送ってください。これは認証機能ではありません。直前と識別子が同じ場合だけ一致する接頭辞を再利用します。省略時は再利用しません。入力と最大生成数の合計は 65520 以下です。残りが4095の場合は履歴が有効な範囲で1個再計算し、4096個を一括処理します。
 
-5c164 は独立ビルドと CPU 検査の段階です。実機での精度・速度は未検証です。研究版では16Kの表検索で指定行の2行下を答えた例があります。下記の5c82の測定値は旧版の記録です。
+**応答の表示タイミング**　このモデルで PipeEngine の API に `stream=true` を指定すると、生成完了後に本文をまとめて SSE で送信します。生成中の逐次表示には未対応です。
 
-## 5c82 の変更点
+PipeEngine 5c164 は配布ソースからビルドし、実機で API の起動とチャット応答を確認しました。以下の 5c82 の測定結果は旧版の記録です。
 
-標準 MUSE は同梱のソースでビルドできます。必要な量子化コードは出典を明記して同梱しています。長い入力の生成時には、入力位置に合わせて Attention の分割数を変更します。[実装と検査範囲](ATTENTION.md) を参照してください。
+## PipeEngine 5c82 の変更点
 
-旧版から更新する場合は新しいディレクトリでビルドし、DLL のハッシュを更新してください。MUSE の起動引数から --terminal を外し、標準モデルの tokenizer を用意してください。Qwen4 は従来の書式が既定です。通常のテキスト会話では --chat-template official_text で内蔵書式を選べます。
+MUSE モデル用の推論ライブラリは同梱のソースでビルドできます。必要な量子化コードは出典を明記して同梱しています。長い入力の生成時には、入力位置に合わせて Attention の分割数を変更します。[実装と検査範囲](ATTENTION.md) を参照してください。
 
-## モデルの選択
+旧版から更新する場合は新しいディレクトリでビルドし、DLL のハッシュを更新してください。PipeEngine の `muse` サブコマンドの引数から --terminal を外し、標準モデルの tokenizer を用意してください。Qwen4 は従来の書式が既定です。通常のテキスト会話では --chat-template official_text で内蔵書式を選べます。
+
+## PipeEngine で使用するモデルの選択
 
 | コマンド | 専用ライブラリ | 重み |
 | --- | --- | --- |
 | python pipeengine.py qwen4 --help | pipe2_core.dll | PIPE2 |
-| python pipeengine.py muse --help | pipe2_muse.dll | MUSE GGUF と DFlash GGUF |
+| python pipeengine.py muse --help | `pipe2_muse164.dll`（5c164）または `pipe2_muse.dll`（5c82） | MUSE-Glimmer 1.5 30B の標準版 GGUF と対応する DFlash GGUF |
 
 起動時に一方だけを選択します。実行中の自動切替や同時ロードは行いません。専用スクリプトからも直接起動できます。重みと外部コードには信頼できるものを使用してください。
 
@@ -100,7 +104,7 @@ cmake --build build --parallel 2
 
 出力は build/bin の pipe2_core.dll と pipe2_bench.exe です。CUDA_PATH を使用する Toolkit のルートに設定してください。
 
-## Qwen4 のローカル API
+## PipeEngine のローカル API で Qwen4 を使う
 
 対応する .pipe2 重みと同じモデルの tiktoken.model、tokenizer_config.json が必要です。形式は src/pipe2_format.h、変換処理は tools/pack_pipe2.py を参照してください。重み変換には別途 torch と gguf が必要です。語彙だけなら tools/qwen4_tokenizer.py を使用できます。任意の GGUF への対応は保証していません。
 
@@ -125,7 +129,7 @@ python -I -B tools/server_test/test_qwen_text.py models/tokenizer
 - reasoning_effort は off / low / high / xhigh。none は off、未指定は high。chat_template_kwargs.enable_thinking の真偽値を優先します。履歴中の assistant は文字列の reasoning_content または reasoning に対応します。過去の回答とその補助欄は外側の空白を除去します。
 - ツール、画像、追加の履歴フィールド、空本文、未対応の思考指定は HTTP 400。必要な機能を確認して書式を選択してください。検証範囲は入力 ID と CPU 模擬応答です。実際の推論精度と速度は未検証です。
 
-## MUSE 5c82 を単独でビルドする
+## PipeEngine 5c82 の MUSE モデル用ライブラリを単独でビルドする
 
 DLL のビルドには同梱の CUDA ソースを使います。x64 Native Tools Command Prompt で以下を実行します。Qwen4 のビルド先とは分けています。
 
@@ -134,7 +138,7 @@ cmake -S . -B build-muse -G Ninja -DCMAKE_BUILD_TYPE=Release -DPIPE2_BUILD_MUSE=
 cmake --build build-muse --target pipe2_muse --parallel 2
 ```
 
-Python 3.11 以上で python -m pip install -r requirements-muse.txt を実行します。標準版専用です。models/muse に以下を配置します。
+Python 3.11 以上で python -m pip install -r requirements-muse.txt を実行します。使用モデルは MUSE-Glimmer 1.5 30B の標準版です。models/muse に以下を配置します。
 
 - Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf
 - 対応する dflash*.gguf を1個
@@ -150,17 +154,17 @@ Get-FileHash build-muse/bin/pipe2_muse.dll -Algorithm SHA256
 python pipeengine.py muse --dll build-muse/bin/pipe2_muse.dll --manifest src/muse/target.csv --models models/muse --port 9000
 ```
 
-API 呼び出しには Bearer 認証を使用します。モデルの形状検査が必要なため Python の最適化オプションは使えません。標準 MUSE はテキスト会話用です。画像、任意の GGUF、OpenAI API の tools 引数には対応していません。
+API 呼び出しには Bearer 認証を使用します。モデルの形状検査が必要なため Python の最適化オプションは使えません。PipeEngine でこのモデルを使う場合はテキスト会話に限定されます。画像、任意の GGUF、OpenAI API の tools 引数には対応していません。
 
-## 5c82 の実機確認範囲
+## PipeEngine 5c82 の実機確認範囲
 
-Windows x64、RTX 5060 Ti 16 GB 1枚、CUDA 13.5、標準 MUSE で、長文処理を実装した研究版と統合版を各1周比較しました。各 DLL で15問を連続生成し、全問で正答と正常終了を確認しました。回答本文と出力トークン列は両版で一致しました。モデル読込やウォームアップを除く入力処理と生成の合計は、研究版224.18秒、統合版224.43秒です。
+Windows x64、RTX 5060 Ti 16 GB 1枚、CUDA 13.5、MUSE-Glimmer 1.5 30B（標準版）を使用し、長文処理を実装した研究版と統合版を各1周比較しました。各 DLL で15問を連続生成し、全問で正答と正常終了を確認しました。回答本文と出力トークン列は両版で一致しました。モデル読込やウォームアップを除く入力処理と生成の合計は、研究版224.18秒、統合版224.43秒です。
 
 対象は日本語会話、Python、JSONの生成、資料の検索・計算で、入力は164～65,024トークンです。DLL を直接呼び出す試験で、外部ツールは実行していません。HTTP は CPU 模擬試験で検査しました。長時間の連続運用、別のGPU、別の重みでの動作は未確認です。
 
 ## 配布条件
 
-MUSE には Strata 由来の CUDA コードとその改変部分があります。ビルド時には同梱した同プロジェクトの量子化処理と ggml 由来のテーブルを参照します。PolyStrata の接尾辞オートマトンも参考にしています。各プロジェクトの開発者の皆様に感謝します。[利用箇所と著作権表示](THIRD_PARTY.md) を参照してください。
+PipeEngine の MUSE モデル向け実装には Strata 由来の CUDA コードとその改変部分があります。従来版のビルド時には同梱した同プロジェクトの量子化処理と ggml 由来のテーブルを参照します。PolyStrata の接尾辞オートマトンも参考にしています。各プロジェクトの開発者の皆様に感謝します。[利用箇所と著作権表示](THIRD_PARTY.md) を参照してください。
 
 PipeEngine の独自部分は [Apache License 2.0](LICENSE) で提供します。第三者のコードには各提供元の条件が適用されます。[NOTICE](NOTICE) と [出典・ライセンス一覧](THIRD_PARTY.md) に詳細を記載しています。
 
