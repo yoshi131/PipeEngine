@@ -4,7 +4,7 @@
 
 [Windows 版の専用環境・語彙抽出・実モデルの CPU 検査](SETUP68.md)
 
-[画像入力プレビューの変更点と検証範囲](RELEASE-5c164-vision.md)
+[前回のプレビューからの変更点と検証範囲（API・生成設定・SSE・画像入力）](RELEASE-5c164-vision.md)
 
 ## 謝辞
 
