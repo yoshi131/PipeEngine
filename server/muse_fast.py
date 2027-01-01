@@ -76,6 +76,21 @@ def prepare_rows156(table,tokens,mask):
     return np.ascontiguousarray(table[tokens]),None
 
 
+def prompt_rows(table, ids, start, stop, flags, blocks):
+    """Overlay only positions in this prefill slice. Repeated patch IDs have distinct rows."""
+    tokens = ids[start:stop]
+    overlap = [(pos, rows) for pos, rows in blocks
+               if pos < stop and pos + len(rows) > start]
+    if not overlap:
+        return prepare_rows156(table, tokens, flags)
+    # Advanced indexing gathers a private copy, without coalescing equal tokens.
+    x, _ = prepare_rows156(table, tokens, 0)
+    for pos, rows in overlap:
+        lo, hi = max(start, pos), min(stop, pos + len(rows))
+        x[lo-start:hi-start] = rows[lo-pos:hi-pos]
+    return x, None
+
+
 class Resident:
     flags156=11
     copied156=()
@@ -116,7 +131,7 @@ class Resident:
         self.closed=True
         self.pool156.shutdown(wait=True)
         need(self.lib.close95(self.state)==self.total,'replays')
-    def generate(self,ids,cap,sampler=None):
+    def generate(self,ids,cap,sampler=None,image_rows=()):
         lib=self.lib
         state=self.state
         self.tick()
@@ -134,7 +149,7 @@ class Resident:
         def submit(i):
             if flags&8 and i<len(parts):
                 a,b=parts[i]
-                if b-a==4096:return self.pool156.submit(prepare_rows156,self.table,ids[a:b],flags)
+                if b-a==4096:return self.pool156.submit(prompt_rows,self.table,ids,a,b,flags,image_rows)
             return None
         future=submit(0)
         self.free=lib.resume156(state,self.cursor,keep,len(ids))
@@ -158,7 +173,7 @@ class Resident:
         for i,(j,stop) in enumerate(parts):
             self.tick()
             tokens=ids[j:stop]
-            prepared=future.result() if future is not None else prepare_rows156(self.table,tokens,flags)
+            prepared=future.result() if future is not None else prompt_rows(self.table,ids,j,stop,flags,image_rows)
             future=submit(i+1)
             run(tokens,int(stop==len(ids)),len(ids),prepared)
             del prepared
@@ -205,29 +220,29 @@ class Resident:
             self.committed=tuple(ids)+tuple(g[:-1])
             self.owner=scope
 
-    def stream_infer(self, tokens, cap, tick, scope, settings, progress):
+    def stream_infer(self, tokens, cap, tick, scope, settings, progress, image_rows=()):
         if settings.sampling:
-            return self.sample(tokens, cap, tick, scope, settings, progress)
-        return self.infer(tokens, cap, tick, scope, progress=progress)
+            return self.sample(tokens, cap, tick, scope, settings, progress, image_rows=image_rows)
+        return self.infer(tokens, cap, tick, scope, progress=progress, image_rows=image_rows)
 
-    def sample(self, tokens, cap, tick, scope, settings, progress=None):
+    def sample(self, tokens, cap, tick, scope, settings, progress=None, image_rows=()):
         from muse_sampling import Sampler
         if not hasattr(self.lib, "logits127"):
             raise ValueError("Missing target logits")
         if isinstance(self.lib, c.CDLL):
             self.lib.logits127.argtypes = [P, P]
             self.lib.logits127.restype = c.c_int
-        return self.infer(tokens, cap, tick, scope, Sampler(settings, tokens), progress)
+        return self.infer(tokens, cap, tick, scope, Sampler(settings, tokens), progress, image_rows)
 
-    def infer(self,tokens,cap,tick,scope,sampler=None,progress=None):
+    def infer(self,tokens,cap,tick,scope,sampler=None,progress=None,image_rows=()):
         if self.closed:raise RuntimeError('session closed')
         if not tokens or type(cap)!=int or cap<1 or len(tokens)+cap+16>65536:
             raise ValueError('context')
-        self.scope=scope
+        self.scope=None if image_rows else scope
         self.tick=tick
         start=time.perf_counter()
         try:
-            for ids in self.generate(tokens,cap,sampler):
+            for ids in self.generate(tokens,cap,sampler,image_rows):
                 if progress is not None:
                     progress(ids)
             end=time.perf_counter()

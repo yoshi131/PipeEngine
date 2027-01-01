@@ -16,12 +16,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 import uvicorn
 import muse_native as native
 import muse_generation
+import muse_images
 
 from muse_settings import MODEL, Settings, API_NAMES, add_arguments, startup
 LIMIT = 1024 * 1024
 
 
-def validate(body, defaults=Settings()):
+def validate(body, defaults=Settings(), *, multipart=False):
     if not isinstance(body, dict) or set(body) - API_NAMES - {
         "model",
         "messages",
@@ -58,9 +59,10 @@ def validate(body, defaults=Settings()):
         if (
             not isinstance(t, dict)
             or set(t) != {"role", "content"}
-            or not isinstance(t["content"], str)
-            or not t["content"].strip()
-            or "<|" in t["content"]
+            or not (
+                (multipart and isinstance(t["content"], list) and t["role"] == "user")
+                or (isinstance(t["content"], str) and t["content"].strip() and "<|" not in t["content"])
+            )
         ):
             raise ValueError("Expected plain text messages without control tokens")
         if i == 0 and t["role"] == "system":
@@ -73,7 +75,7 @@ def validate(body, defaults=Settings()):
     return turns, settings, stream, options.get("include_usage", False)
 
 
-def create_app(make, codec, key, *, defaults=Settings(), tick=lambda: None, observe=None, peer=None):
+def create_app(make, codec, key, *, defaults=Settings(), projector=None, tick=lambda: None, observe=None, peer=None):
     if (
         not key
         or not key.isascii()
@@ -135,6 +137,7 @@ def create_app(make, codec, key, *, defaults=Settings(), tick=lambda: None, obse
             "status": "ok",
             "model": MODEL,
             "busy": pending is not None,
+            "images": projector is not None,
         }
 
     @app.get("/v1/models")
@@ -146,13 +149,16 @@ def create_app(make, codec, key, *, defaults=Settings(), tick=lambda: None, obse
             "data": [{"id": MODEL, "object": "model", "owned_by": "pipeengine"}],
         }
 
-    def infer(turns, settings, scope=None, progress=None):
-        level = settings.reasoning_effort
-        x = codec.encode(turns) if level == "low" else codec.encode(turns, reasoning_effort=level)
-        cap = settings.remaining(len(x))
-        data = muse_generation.generate(
-            native, make, codec, x, cap, tick, scope, settings, progress, time.perf_counter_ns
-        )
+    def infer(turns, settings, scope=None, progress=None, urls=()):
+        if urls:
+            x, data = muse_images.infer(native, make, codec, turns, urls, settings, projector, tick, progress)
+        else:
+            level = settings.reasoning_effort
+            x = codec.encode(turns) if level == "low" else codec.encode(turns, reasoning_effort=level)
+            cap = settings.remaining(len(x))
+            data = muse_generation.generate(
+                native, make, codec, x, cap, tick, scope, settings, progress, time.perf_counter_ns
+            )
         text = codec.decode(data["ids"])
         if observe:
             observe(x, data)
@@ -166,6 +172,7 @@ def create_app(make, codec, key, *, defaults=Settings(), tick=lambda: None, obse
                 predicted_ms=data["decode_ms"],
                 predicted_n=n - 1,
                 cache_n=make.cached,
+                **{k: data[k] for k in ("vision_tokens", "vision_ms") if k in data},
             ),
         )
 
@@ -174,7 +181,7 @@ def create_app(make, codec, key, *, defaults=Settings(), tick=lambda: None, obse
         nonlocal pending
         raw = bytearray()
         async for chunk in req.stream():
-            if len(raw) + len(chunk) > LIMIT:
+            if len(raw) + len(chunk) > LIMIT * (16 if projector is not None else 1):
                 return error(413, "Request too large")
             raw.extend(chunk)
         try:
@@ -182,7 +189,8 @@ def create_app(make, codec, key, *, defaults=Settings(), tick=lambda: None, obse
             if peer is not None and isinstance(body, dict):
                 if body.get("model") in (None, "any", "auto", "muse-glimmer-1.5-strata"):
                     body["model"] = MODEL
-            turns, settings, stream, include = validate(body, defaults)
+            turns, settings, stream, include = validate(body, defaults, multipart=True)
+            turns, urls = muse_images.normalize(turns, projector is not None)
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             return error(400, "Invalid JSON request")
         except ValueError as exc:
@@ -217,7 +225,7 @@ def create_app(make, codec, key, *, defaults=Settings(), tick=lambda: None, obse
         live = stream and hasattr(type(make), "stream_infer")
         scope = req.headers.get("X-PipeEngine-Session") or None
         job = pending = loop.run_in_executor(pool, infer, turns, settings, scope,
-                                             progress if live else None)
+                                             progress if live else None, urls)
         job.add_done_callback(completed)
         job.add_done_callback(lambda _: queue.put_nowait(None))
         first = await queue.get()
@@ -298,7 +306,8 @@ def main():
     args = p.parse_args()
     try:
         defaults = startup(args)
-    except (OSError, ValueError, RecursionError) as exc:
+        projector = muse_images.Projector(args.mmproj) if args.mmproj else None
+    except (OSError, ValueError, ImportError, RecursionError) as exc:
         p.error(str(exc))
     if not 1024 <= args.port <= 65535 or args.port in (1234, 1235, 8080):
         p.error("Use a dedicated loopback port")
@@ -306,7 +315,7 @@ def main():
     make, codec = native.load(args.dll, args.manifest, args.models)
     try:
         uvicorn.run(
-            create_app(make, codec, key, defaults=defaults),
+            create_app(make, codec, key, defaults=defaults, projector=projector),
             host="127.0.0.1",
             port=args.port,
             access_log=False,

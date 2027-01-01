@@ -1,14 +1,15 @@
 """Bound the initial MUSE self channel without exposing it to clients."""
 
 
-def generate(native, backend, codec, tokens, cap, tick, scope, settings, progress, clock):
+def generate(native, backend, codec, tokens, cap, tick, scope, settings, progress, clock, *, image_rows=()):
+    extra = {"image_rows": image_rows} if image_rows else {}
     def run(prompt, count, callback):
         if callback is not None:
-            return backend.stream_infer(prompt, count, tick, scope, settings, callback)
+            return backend.stream_infer(prompt, count, tick, scope, settings, callback, **extra)
         if settings.sampling:
-            return backend.sample(prompt, count, tick, scope, settings)
+            return backend.sample(prompt, count, tick, scope, settings, **extra)
         if hasattr(type(backend), "infer"):
-            return backend.infer(prompt, count, tick, scope)
+            return backend.infer(prompt, count, tick, scope, **extra)
         return native.generate(prompt, count, backend, tick, clock)
 
     budget = settings.reasoning_budget_tokens

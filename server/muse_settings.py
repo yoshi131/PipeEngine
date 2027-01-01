@@ -117,6 +117,8 @@ API_NAMES = NAMES - {"context_length"}
 
 def add_arguments(parser):
     parser.add_argument("--config", type=Path, help="MUSE generation JSON")
+    parser.add_argument("--mmproj", "--projector", type=Path, help="MUSE Q8_0 vision projector GGUF")
+    parser.add_argument("--vision-mode", choices=["cpu"], help="Image processing device")
     for f in fields(Settings):
         flags = ["--" + f.name.replace("_", "-")]
         if f.name == "context_length":
@@ -132,5 +134,17 @@ def startup(args):
             MODEL, "muse-glimmer-1.5-strata"
         ):
             raise ValueError("Expected a MUSE generation config")
+        path = data.pop("mmproj", None)
+        mode = data.pop("vision_mode", None)
+        if path is not None and (not isinstance(path, str) or not path.strip()):
+            raise ValueError("Invalid mmproj path")
+        if mode not in (None, "cpu"):
+            raise ValueError("Only vision_mode=cpu is supported")
+        if path and args.mmproj is None:
+            args.mmproj = args.config.parent / path
+        if args.vision_mode is None:
+            args.vision_mode = mode
         settings = settings.override(data)
+    if args.vision_mode and not args.mmproj:
+        raise ValueError("--vision-mode requires --mmproj")
     return settings.override({k: getattr(args, k) for k in NAMES if getattr(args, k) is not None})

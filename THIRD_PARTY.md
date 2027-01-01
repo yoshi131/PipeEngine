@@ -4,6 +4,8 @@
 
 | PipeEngine 側 | 参照元と利用内容 | 権利表示 |
 | --- | --- | --- |
+| server/muse_projector.py | Strata 0.2.42 の engine/src/glimmer/glimmer_vision.cpp にある画像変換と行配置を参考に PyTorch で実装 | [Strata MIT](notices/Strata.txt) |
+| server/muse_images.py、server/pipe2_muse.py | Strata の terminal/serve/frontend.py、muse_kind.py と MUSE-Glimmer のチャットテンプレートを参考に、画像データと入力順を処理 | [Strata MIT](notices/Strata.txt) |
 | src/muse/kernels24.inc と load24.cuh | Strata 0.2.42 の glimmer_tc16_wide.cuh のカーネルと起動マクロを重み配置に合わせて改変 | [Strata MIT](notices/Strata.txt) |
 | src/muse/packed37.cuh | 同 glimmer_nvfp4_prefill.cuh を行範囲とメモリ配置に合わせて改変 | [Strata MIT](notices/Strata.txt) |
 | src/muse/projection.cu | 同 nc_kquant_kernels.cu の処理を一部改変し、ビルド時に同梱版も参照 | [Strata MIT](notices/Strata.txt) |

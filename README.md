@@ -6,7 +6,7 @@
 
 ## 謝辞
 
-PipeEngine が MUSE モデルの推論に使うコードには、Strata の皆さんが公開した CUDA カーネルや量子化処理と、ggml 由来のコードブックを利用しています。接尾辞の探索には PolyStrata の設計を、Qwen4 の Attention 実装には Strata と llama.cpp の実装を参考にしました。
+PipeEngine が MUSE モデルの推論に使うコードには、Strata の皆さんが公開した CUDA カーネルや量子化処理と、ggml 由来のコードブックを利用しています。画像入力では、Strata の開発者・貢献者の皆さんが公開した画像変換、特徴量の並べ方、チャット入力の処理を参考にしました。接尾辞の探索には PolyStrata の設計を、Qwen4 の Attention 実装には Strata と llama.cpp の実装を参考にしました。
 
 CUDA の最適化を検討する際に、清水亮さん（shi3z）の[『はじめて読む CUDA のアセンブリ』](https://note.com/shi3zblog/n/nd1f33e51bff4)を参考にしました。CUDA のソースコードと GPU が実行する命令（SASS）の対応を理解するうえで、具体例を交えた解説が大きな助けになりました。清水さんに心より感謝します。
 
@@ -81,11 +81,40 @@ python pipeengine.py muse --dll build-muse/bin/pipe2_muse164.dll --manifest src/
 
 起動引数ではキーの `_` を `-` に替えます。`context_length` は起動時だけ指定でき、既定値は65536です。`--ctx` と `--ctx-size` も使えます。入力と出力の合計上限は、この設定と65520の小さい方です。API の `n` は1に限ります。
 
-**5c164 の実験機能**　既定の生成経路は従来どおりです。正の温度や有効なペナルティを指定すると、ターゲットモデルのスコアをCPUに転送し、1トークンずつ選択するため速度が低下する場合があります。`stream=true` は公開用の本文が確定した部分から SSE で返します。短い回答は一括で届くことがあります。旧バックエンドではサンプリング要求を拒否し、SSE は生成完了後に返します。画像入力はこの版の対象外です。
+**5c164 の実験機能**　既定の生成経路は従来どおりです。正の温度や有効なペナルティを指定すると、ターゲットモデルのスコアをCPUに転送し、1トークンずつ選択するため速度が低下する場合があります。`stream=true` は公開用の本文が確定した部分から SSE で返します。短い回答は一括で届くことがあります。旧バックエンドではサンプリング要求を拒否し、SSE は生成完了後に返します。
 
 これらの変更は CPU 上の模擬バックエンドで検証しました。実機での速度と出力品質は未確認です。下記の実機確認は配布済みのプレビューに対するものです。
 
 PipeEngine 5c164 は配布ソースからビルドし、実機で API の起動とチャット応答を確認しました。以下の 5c82 の測定結果は旧版の記録です。
+
+### MUSE の画像入力（main ブランチ・実験機能）
+
+5c164 で静止画を扱うには、上記の専用環境と認証設定を使用し、追加の依存関係と同じモデル用の画像プロジェクターを用意します。PyTorch は CPU 版を使えます。画像処理を有効にしない場合は追加のパッケージは不要です。
+
+```powershell
+python -m pip install -r requirements-vision.txt
+python pipeengine.py muse --dll build-muse/bin/pipe2_muse164.dll --manifest src/muse/target.csv --models models/muse --port 9000 --mmproj models/muse/mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf --vision-mode cpu
+```
+
+- 対応するプロジェクターの SHA-256 は `8934867026bc5c3a34ae42a2fc56b122c30c4e3e8c6724c3ec5ab598371dc107` です。起動時に照合します。モデルと重みは同梱しません。
+- 設定 JSON では `mmproj` と `vision_mode` が使えます。相対パスは JSON のあるフォルダーを基準にします。起動引数を優先し、プロジェクターの指定を省くと画像入力は無効になります。
+- 認証付きの `GET /health` の `images` で有効化を確認できます。次の例はクライアント側で PNG ファイルを読み込み、画像と質問をまとめて送信します。
+
+```powershell
+$png = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path ./sample.png).Path))
+$parts = @(
+    @{type="image_url"; image_url=@{url="data:image/png;base64,$png"}}
+    @{type="text"; text="画像に何が写っていますか。"}
+)
+$body = @{model="muse-glimmer-1.5-pipe2"; messages=@(@{role="user"; content=$parts}); max_tokens=512} | ConvertTo-Json -Depth 8
+Invoke-RestMethod "$base/v1/chat/completions" -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body $body
+```
+
+`user` の `content` 配列に `text` と `image_url` を順に並べます。`input_text`、`input_image` と `image` の Base64 形式も使えます。PNG、JPEG、BMP、WebP の静止画を会話履歴を含めて最大4枚、各辺8192ピクセル以下、1枚1600万画素以下に制限しています。画像有効時の HTTP 本文は Base64 化後に合計16 MiBまでです。外部 URL、サーバー上のファイルパス、動画とアニメーションは受け付けません。
+
+画像は入力順に CPU で変換します。Intel Core i7-12700KF で6スレッドを使用した単発の計測では、896×896 の単色画像1枚から1024行の特徴量を生成するのに約56秒かかりました。モデルの回答生成時間は含みません。大きな画像や複数画像では、必要に応じてクライアント側で縮小してください。文脈の残量には画像の分も含めます。画像を含む要求では会話間の KV 再利用を停止します。通常応答の `timings.vision_tokens` と `timings.vision_ms` で画像の特徴量の行数と前処理時間が分かります。
+
+実物の Q8_0 プロジェクターとトークナイザーを使い、CPU 上で特徴量の生成と模擬 DLL への受け渡しを確認しました。5c164 の実 GPU での画像認識精度と速度は未検証です。テストは `python -B tools/server_test/test_muse_images.py` で実行できます。実物の重みも使う場合は環境変数 `MUSE_TEST_MODELS` にモデルフォルダーを指定します。
 
 ## PipeEngine 5c82 の変更点
 
@@ -175,7 +204,7 @@ Get-FileHash build-muse/bin/pipe2_muse.dll -Algorithm SHA256
 python pipeengine.py muse --dll build-muse/bin/pipe2_muse.dll --manifest src/muse/target.csv --models models/muse --port 9000
 ```
 
-API 呼び出しには Bearer 認証を使用します。モデルの形状検査が必要なため Python の最適化オプションは使えません。PipeEngine でこのモデルを使う場合はテキスト会話に限定されます。画像、任意の GGUF、OpenAI API の tools 引数には対応していません。
+API 呼び出しには Bearer 認証を使用します。モデルの形状検査が必要なため Python の最適化オプションは使えません。画像入力を有効にする手順は上記の「MUSE の画像入力」を参照してください。任意の GGUF と OpenAI API の tools 引数には対応していません。
 
 ## PipeEngine 5c82 の実機確認範囲
 
