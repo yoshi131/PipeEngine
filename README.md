@@ -62,6 +62,8 @@ $body = @{model="muse-glimmer-1.5-pipe2"; messages=@(@{role="user";content="Hell
 
 単一利用者向けです。KV を再利用する場合、認証済みクライアントは会話ごとにランダムで固有の X-PipeEngine-Session ヘッダーを発行し、続きの要求に同じ値を送ってください。これは認証機能ではありません。直前と識別子が同じ場合だけ一致する接頭辞を再利用します。省略時は再利用しません。入力と最大生成数の合計は 65520 以下です。残りが4095の場合は履歴が有効な範囲で1個再計算し、4096個を一括処理します。
 
+**MUSE の思考設定（main ブランチ）**　`chat_template_kwargs.enable_thinking=false` と `reasoning_effort="none"` は、モデルの最小設定 `low` として扱います。思考を完全に無効にはできません。生成は引き続き `temperature=0`、`top_p=1`、`n=1` に限ります。
+
 **応答の表示タイミング**　このモデルで PipeEngine の API に `stream=true` を指定すると、生成完了後に本文をまとめて SSE で送信します。生成中の逐次表示には未対応です。
 
 PipeEngine 5c164 は配布ソースからビルドし、実機で API の起動とチャット応答を確認しました。以下の 5c82 の測定結果は旧版の記録です。

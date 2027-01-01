@@ -28,6 +28,7 @@ def validate(body):
         "max_completion_tokens",
         "temperature",
         "reasoning_effort",
+        "chat_template_kwargs",
         "stream",
         "stream_options",
         "n",
@@ -53,8 +54,20 @@ def validate(body):
     for k, v in [("temperature", 0), ("n", 1), ("top_p", 1)]:
         if type(body.get(k, v)) not in (int, float) or body.get(k, v) != v:
             raise ValueError("Only greedy single completions are supported")
-    if body.get("reasoning_effort", "low") != "low":
-        raise ValueError("Only low reasoning effort is supported")
+    # MUSE has no off mode. Its lowest native effort is low.
+    opts = body.get("chat_template_kwargs", {})
+    if not isinstance(opts, dict) or set(opts) - {"enable_thinking", "reasoning_effort"}:
+        raise ValueError("Unsupported chat_template_kwargs")
+    if "enable_thinking" in opts and opts["enable_thinking"] is not False:
+        raise ValueError("Only enable_thinking=false is supported")
+    for source in (body, opts):
+        effort = source.get("reasoning_effort", "low")
+        if effort is False:
+            continue
+        if not isinstance(effort, str) or effort.strip().lower() not in (
+            "low", "none", "off", "minimal", "disabled", "false"
+        ):
+            raise ValueError("Only low or disabled reasoning_effort is supported")
     turns = body.get("messages")
     if not isinstance(turns, list) or not turns:
         raise ValueError("Missing messages")
@@ -186,15 +199,13 @@ def create_app(make, codec, key, *, tick=lambda: None, observe=None, peer=None):
         try:
             body = json.loads(raw)
             if peer is not None and isinstance(body, dict):
-                # The local delegation harness uses auto/none for every backend.
-                # MUSE exposes only its native low-effort mode.
-                if body.get("model") == "auto" and body.get("reasoning_effort") == "none":
-                    body["reasoning_effort"] = "low"
                 if body.get("model") in (None, "any", "auto", "muse-glimmer-1.5-strata"):
                     body["model"] = MODEL
             turns, cap, stream, include = validate(body)
-        except (ValueError, RecursionError):
-            return error(400, "Expected a supported greedy text chat request")
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+            return error(400, "Invalid JSON request")
+        except ValueError as exc:
+            return error(400, str(exc))
         if make.closed:
             return error(503, "MUSE session unavailable")
         if pending is not None:
