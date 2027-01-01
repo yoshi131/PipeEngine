@@ -25,8 +25,8 @@ def test_compat():
             body = dict(req, model=api.MODEL, reasoning_effort=effort, stream=False)
             assert client.post(url, json=body).status_code == 200
         gen.reset_mock()
-        for opts in (None, {"enable_thinking": 0}, {"enable_thinking": True},
-                     {"unknown": False}, {"reasoning_effort": "high"}):
+        for opts in (None, {"enable_thinking": 0}, {"enable_thinking": "false"},
+                     {"unknown": False}, {"reasoning_effort": "invalid"}):
             r = client.post(url, json=dict(req, chat_template_kwargs=opts))
             assert r.status_code == 400
         r = client.post(url, json=dict(req, reasoning_effort="high"))

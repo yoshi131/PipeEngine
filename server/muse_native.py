@@ -403,7 +403,7 @@ class Codec:
         from muse_codec import Pack
         self.tok = self.tpl = Pack(p / "tokenizer")
 
-    def encode(self, messages):
+    def encode(self, messages, reasoning_effort="low"):
         if not messages or messages[-1]["role"] != "user":
             raise ValueError("missing user")
         start = int(messages[0]["role"] == "system")
@@ -414,7 +414,7 @@ class Codec:
                 or not m["content"].strip()
             ):
                 raise ValueError("invalid turn")
-        text = self.tpl.render(messages, reasoning_effort="low")
+        text = self.tpl.render(messages, reasoning_effort=reasoning_effort)
         x = self.tok.encode(text, parse_special=True)
         if x[0] != 200000 or self.tok.decode(x) != text:
             raise ValueError("tokenization mismatch")

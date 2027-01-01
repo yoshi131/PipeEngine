@@ -15,13 +15,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 import uvicorn
 import muse_native as native
+import muse_generation
 
-MODEL = "muse-glimmer-1.5-pipe2"
+from muse_settings import MODEL, Settings, API_NAMES, add_arguments, startup
 LIMIT = 1024 * 1024
 
 
-def validate(body):
-    if not isinstance(body, dict) or set(body) - {
+def validate(body, defaults=Settings()):
+    if not isinstance(body, dict) or set(body) - API_NAMES - {
         "model",
         "messages",
         "max_tokens",
@@ -37,11 +38,7 @@ def validate(body):
         raise ValueError("Unsupported chat request")
     if body.get("model") != MODEL:
         raise ValueError("Unknown model")
-    if "max_tokens" in body and "max_completion_tokens" in body:
-        raise ValueError("Conflicting limits")
-    cap = body.get("max_tokens", body.get("max_completion_tokens", 1024))
-    if type(cap) != int or not 1 <= cap < 65536:
-        raise ValueError("Invalid token limit")
+    settings = defaults.request(body)
     stream = body.get("stream", False)
     options = body.get("stream_options", {})
     if (
@@ -51,23 +48,8 @@ def validate(body):
         or type(options.get("include_usage", False)) != bool
     ):
         raise ValueError("Invalid stream options")
-    for k, v in [("temperature", 0), ("n", 1), ("top_p", 1)]:
-        if type(body.get(k, v)) not in (int, float) or body.get(k, v) != v:
-            raise ValueError("Only greedy single completions are supported")
-    # MUSE has no off mode. Its lowest native effort is low.
-    opts = body.get("chat_template_kwargs", {})
-    if not isinstance(opts, dict) or set(opts) - {"enable_thinking", "reasoning_effort"}:
-        raise ValueError("Unsupported chat_template_kwargs")
-    if "enable_thinking" in opts and opts["enable_thinking"] is not False:
-        raise ValueError("Only enable_thinking=false is supported")
-    for source in (body, opts):
-        effort = source.get("reasoning_effort", "low")
-        if effort is False:
-            continue
-        if not isinstance(effort, str) or effort.strip().lower() not in (
-            "low", "none", "off", "minimal", "disabled", "false"
-        ):
-            raise ValueError("Only low or disabled reasoning_effort is supported")
+    if type(body.get("n", 1)) is not int or body.get("n", 1) != 1:
+        raise ValueError("Only n=1 is supported")
     turns = body.get("messages")
     if not isinstance(turns, list) or not turns:
         raise ValueError("Missing messages")
@@ -88,10 +70,10 @@ def validate(body):
         role = "assistant" if role == "user" else "user"
     if role != "assistant":
         raise ValueError("Last turn must be user")
-    return turns, cap, stream, options.get("include_usage", False)
+    return turns, settings, stream, options.get("include_usage", False)
 
 
-def create_app(make, codec, key, *, tick=lambda: None, observe=None, peer=None):
+def create_app(make, codec, key, *, defaults=Settings(), tick=lambda: None, observe=None, peer=None):
     if (
         not key
         or not key.isascii()
@@ -164,14 +146,13 @@ def create_app(make, codec, key, *, tick=lambda: None, observe=None, peer=None):
             "data": [{"id": MODEL, "object": "model", "owned_by": "pipeengine"}],
         }
 
-    def infer(turns, cap, scope):
-        x = codec.encode(turns)
-        if len(x) + cap > 65536:
-            raise ValueError("context")
-        if hasattr(type(make), "infer"):
-            data = make.infer(x, cap, tick, scope)
-        else:
-            data = native.generate(x, cap, make, tick, time.perf_counter_ns)
+    def infer(turns, settings, scope=None, progress=None):
+        level = settings.reasoning_effort
+        x = codec.encode(turns) if level == "low" else codec.encode(turns, reasoning_effort=level)
+        cap = settings.remaining(len(x))
+        data = muse_generation.generate(
+            native, make, codec, x, cap, tick, scope, settings, progress, time.perf_counter_ns
+        )
         text = codec.decode(data["ids"])
         if observe:
             observe(x, data)
@@ -201,24 +182,52 @@ def create_app(make, codec, key, *, tick=lambda: None, observe=None, peer=None):
             if peer is not None and isinstance(body, dict):
                 if body.get("model") in (None, "any", "auto", "muse-glimmer-1.5-strata"):
                     body["model"] = MODEL
-            turns, cap, stream, include = validate(body)
+            turns, settings, stream, include = validate(body, defaults)
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             return error(400, "Invalid JSON request")
         except ValueError as exc:
             return error(400, str(exc))
         if make.closed:
             return error(503, "MUSE session unavailable")
+        if settings.sampling and not hasattr(type(make), "sample"):
+            return error(400, "Sampling requires the MUSE 5c164 target backend")
         if pending is not None:
             return error(429, "MUSE is busy")
-        # Admission and submission have no intervening await on this event loop.
-        try:
-            pending = asyncio.get_running_loop().run_in_executor(pool, infer, turns, cap, req.headers.get("X-PipeEngine-Session") or None)
-            pending.add_done_callback(completed)
-            text, finish, usage, timings = await asyncio.shield(pending)
-        except ValueError:
-            return error(400, "Invalid prompt or context length")
-        except Exception:
-            return error(500, "MUSE inference failed")
+        loop = asyncio.get_running_loop()
+        queue = asyncio.Queue()
+        sent = ""
+        checked = 0
+
+        def progress(ids):
+            # Decode only the same public channels as a completed response.
+            # Hold partial UTF-8 and possible control markers until stable.
+            nonlocal sent, checked
+            if len(ids) - checked < max(8, len(ids) // 256):
+                return
+            checked = len(ids)
+            public = codec.decode(ids).rstrip("\ufffd")
+            cut = public.rfind("<")
+            if cut >= 0 and ">" not in public[cut:]:
+                public = public[:cut].rstrip()
+            if public.startswith(sent) and len(public) > len(sent):
+                loop.call_soon_threadsafe(queue.put_nowait, public[len(sent):])
+                sent = public
+
+        # No await between checking the slot and publishing the future.
+        live = stream and hasattr(type(make), "stream_infer")
+        scope = req.headers.get("X-PipeEngine-Session") or None
+        job = pending = loop.run_in_executor(pool, infer, turns, settings, scope,
+                                             progress if live else None)
+        job.add_done_callback(completed)
+        job.add_done_callback(lambda _: queue.put_nowait(None))
+        first = await queue.get()
+        if first is None:
+            try:
+                text, finish, usage, timings = job.result()
+            except ValueError:
+                return error(400, "Invalid prompt or context length")
+            except Exception:
+                return error(500, "MUSE inference failed")
         base = dict(
             id="chatcmpl-" + uuid.uuid4().hex, created=int(time.time()), model=MODEL
         )
@@ -237,7 +246,6 @@ def create_app(make, codec, key, *, tick=lambda: None, observe=None, peer=None):
                 timings=timings
             )
 
-        # Buffer through public-channel parsing before sending any model output.
         async def events():
             def frame(choices, **kwargs):
                 return (
@@ -254,14 +262,26 @@ def create_app(make, codec, key, *, tick=lambda: None, observe=None, peer=None):
                     + "\n\n"
                 )
 
-            for delta, why in [
-                ({"role": "assistant"}, None),
-                ({"content": text}, None),
-                ({}, finish),
-            ]:
-                yield frame([dict(index=0, delta=delta, finish_reason=why)])
+            def delta(content, why=None):
+                return frame([dict(index=0, delta=content, finish_reason=why)])
+
+            yield delta({"role": "assistant"})
+            part = first
+            while part is not None:
+                yield delta({"content": part})
+                part = await queue.get()
+            try:
+                final, reason, counts, _ = job.result()
+                if not final.startswith(sent):
+                    raise ValueError("inconsistent response prefix")
+            except Exception:
+                yield 'data: {"error":{"message":"MUSE inference failed"}}\n\n'
+                return
+            if len(final) > len(sent) or not sent:
+                yield delta({"content": final[len(sent):]})
+            yield delta({}, reason)
             if include:
-                yield frame([], usage=usage)
+                yield frame([], usage=counts)
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(events(), media_type="text/event-stream")
@@ -274,14 +294,19 @@ def main():
     for name in ("dll", "manifest", "models"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--port", type=int, required=True)
+    add_arguments(p)
     args = p.parse_args()
+    try:
+        defaults = startup(args)
+    except (OSError, ValueError, RecursionError) as exc:
+        p.error(str(exc))
     if not 1024 <= args.port <= 65535 or args.port in (1234, 1235, 8080):
         p.error("Use a dedicated loopback port")
     key = os.environ["PIPE2_MUSE_KEY"]
     make, codec = native.load(args.dll, args.manifest, args.models)
     try:
         uvicorn.run(
-            create_app(make, codec, key),
+            create_app(make, codec, key, defaults=defaults),
             host="127.0.0.1",
             port=args.port,
             access_log=False,

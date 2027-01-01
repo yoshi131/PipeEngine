@@ -62,9 +62,28 @@ $body = @{model="muse-glimmer-1.5-pipe2"; messages=@(@{role="user";content="Hell
 
 単一利用者向けです。KV を再利用する場合、認証済みクライアントは会話ごとにランダムで固有の X-PipeEngine-Session ヘッダーを発行し、続きの要求に同じ値を送ってください。これは認証機能ではありません。直前と識別子が同じ場合だけ一致する接頭辞を再利用します。省略時は再利用しません。入力と最大生成数の合計は 65520 以下です。残りが4095の場合は履歴が有効な範囲で1個再計算し、4096個を一括処理します。
 
-**MUSE の思考設定（main ブランチ）**　`chat_template_kwargs.enable_thinking=false` と `reasoning_effort="none"` は、モデルの最小設定 `low` として扱います。思考を完全に無効にはできません。生成は引き続き `temperature=0`、`top_p=1`、`n=1` に限ります。
+### MUSE の生成設定（main ブランチ）
 
-**応答の表示タイミング**　このモデルで PipeEngine の API に `stream=true` を指定すると、生成完了後に本文をまとめて SSE で送信します。生成中の逐次表示には未対応です。
+起動例に `--config muse.example.json` を追加すると、[設定例](muse.example.json)を読み込みます。リクエストの指定を最優先し、次に起動引数、JSON、組み込みの既定値を使います。モデルファイルや認証情報はこの JSON に書きません。未対応のキーがある場合は起動を中止します。
+
+```powershell
+python pipeengine.py muse --dll build-muse/bin/pipe2_muse164.dll --manifest src/muse/target.csv --models models/muse --port 9000 --config muse.example.json --reasoning-effort medium --reasoning-budget-tokens 1024 --max-tokens 4096
+```
+
+| JSON とチャット API のキー | 既定値 | 動作 |
+|---|---|---|
+| `reasoning_effort` | `low` | `low`、`medium`、`high`、`xhigh` を使用できます。`none`、`off` と `chat_template_kwargs.enable_thinking=false` は最小の `low` に対応します。思考は完全には停止できません。矛盾する指定は拒否します。 |
+| `reasoning_budget_tokens` | 0 | 0 は独立した予算なし。正の値では、冒頭の思考が予算に達したときに回答へ移ります。切り替え用のトークンと回答が収まらない場合は全体の生成上限を優先します。 |
+| `max_tokens` | 1024 | 0 または -1 で残りの文脈を使用します。API では `max_completion_tokens` も使用でき、両方を検査して 0 以外の後者を優先します。 |
+| `temperature`、`top_p`、`top_k`、`min_p` | 0、1、0、0 | 温度 0 は最大スコアを選択。正の温度では候補を最大64件に絞って抽選します。`top_k=0` でも上限は64件です。 |
+| `seed` | -1 | -1 は毎回新しい乱数系列、0 以上は固定シードです。 |
+| `repeat_penalty`、`frequency_penalty`、`presence_penalty`、`penalty_last_n` | 1、0、0、64 | 入力と生成済みの末尾を対象にします。履歴長 0 は無効、-1 は全履歴です。 |
+
+起動引数ではキーの `_` を `-` に替えます。`context_length` は起動時だけ指定でき、既定値は65536です。`--ctx` と `--ctx-size` も使えます。入力と出力の合計上限は、この設定と65520の小さい方です。API の `n` は1に限ります。
+
+**5c164 の実験機能**　既定の生成経路は従来どおりです。正の温度や有効なペナルティを指定すると、ターゲットモデルのスコアをCPUに転送し、1トークンずつ選択するため速度が低下する場合があります。`stream=true` は公開用の本文が確定した部分から SSE で返します。短い回答は一括で届くことがあります。旧バックエンドではサンプリング要求を拒否し、SSE は生成完了後に返します。画像入力はこの版の対象外です。
+
+これらの変更は CPU 上の模擬バックエンドで検証しました。実機での速度と出力品質は未確認です。下記の実機確認は配布済みのプレビューに対するものです。
 
 PipeEngine 5c164 は配布ソースからビルドし、実機で API の起動とチャット応答を確認しました。以下の 5c82 の測定結果は旧版の記録です。
 

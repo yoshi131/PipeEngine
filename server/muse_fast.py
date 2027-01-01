@@ -116,7 +116,7 @@ class Resident:
         self.closed=True
         self.pool156.shutdown(wait=True)
         need(self.lib.close95(self.state)==self.total,'replays')
-    def generate(self,ids,cap):
+    def generate(self,ids,cap,sampler=None):
         lib=self.lib
         state=self.state
         self.tick()
@@ -162,13 +162,29 @@ class Resident:
             future=submit(i+1)
             run(tokens,int(stop==len(ids)),len(ids),prepared)
             del prepared
-        g=[int(out[0])]
+        if sampler is not None:
+            scores = np.empty(V, dtype=np.float32)
+            def draw():
+                need(lib.logits127(state, scores.ctypes.data) == 1, "target logits")
+                return sampler(scores)
+            g = [draw()]
+        else:
+            g = [int(out[0])]
         self.first=time.perf_counter()
         self.rounds=0
         self.cursor=position
         yield g
         while len(g)<cap and g[-1] not in EOS:
             self.tick()
+            if sampler is not None:
+                # Advance the target by the sampled token, without draft acceptance.
+                need(lib.resume156(state, position, position, position + 1) > 0, "resume")
+                run([g[-1]], 1, position + 1)
+                g.append(draw())
+                self.rounds += 1
+                self.cursor = position
+                yield g
+                continue
             run([g[-1]]+[self.mask]*15,2)
             chain,parents=out[:16].tolist(),out[16:32].tolist()
             need(chain[0]==g[-1] and parents[0]==-1 and all(0<=parents[i]<i for i in range(1,16)),'tree')
@@ -189,7 +205,21 @@ class Resident:
             self.committed=tuple(ids)+tuple(g[:-1])
             self.owner=scope
 
-    def infer(self,tokens,cap,tick,scope):
+    def stream_infer(self, tokens, cap, tick, scope, settings, progress):
+        if settings.sampling:
+            return self.sample(tokens, cap, tick, scope, settings, progress)
+        return self.infer(tokens, cap, tick, scope, progress=progress)
+
+    def sample(self, tokens, cap, tick, scope, settings, progress=None):
+        from muse_sampling import Sampler
+        if not hasattr(self.lib, "logits127"):
+            raise ValueError("Missing target logits")
+        if isinstance(self.lib, c.CDLL):
+            self.lib.logits127.argtypes = [P, P]
+            self.lib.logits127.restype = c.c_int
+        return self.infer(tokens, cap, tick, scope, Sampler(settings, tokens), progress)
+
+    def infer(self,tokens,cap,tick,scope,sampler=None,progress=None):
         if self.closed:raise RuntimeError('session closed')
         if not tokens or type(cap)!=int or cap<1 or len(tokens)+cap+16>65536:
             raise ValueError('context')
@@ -197,8 +227,9 @@ class Resident:
         self.tick=tick
         start=time.perf_counter()
         try:
-            for ids in self.generate(tokens,cap):
-                pass
+            for ids in self.generate(tokens,cap,sampler):
+                if progress is not None:
+                    progress(ids)
             end=time.perf_counter()
             need(all(0<=v<V for v in ids),'output')
             return dict(ids=ids,stop='eos' if ids[-1] in EOS else 'cap',rounds=[],
